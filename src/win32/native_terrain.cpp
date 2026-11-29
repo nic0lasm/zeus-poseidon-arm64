@@ -24,6 +24,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <optional>
 
 #include "win32/game_gog.h"
 #include "win32/native.h"
@@ -208,6 +209,204 @@ uint32_t area_buildable(Cpu& cpu) {
     return 1;
 }
 
+// --- FUN_00448990 ------------------------------------------------------------------------------
+//
+// FUN_00448990(x1, y1, x2, y2) recalcule kTileHidden (0, 1 ou 2) dans un rectangle de la carte.
+// FUN_00498910 l'appelle sur toute la carte après chaque démolition ou déblaiement, et la
+// rotation de la vue aussi : 150 ms émulées sur une grande ville, 1,5 ms ici. Seul ce cas est
+// réécrit (rectangle qui couvre toute la carte une fois borné, orientation 0, 2, 4 ou 6) ; les
+// autres restent à l'original, ainsi que le cas où une case demande les deux tests des bâtiments
+// composés (FUN_005349d0, FUN_00534a00), qui appellent des méthodes de leurs parties.
+//
+// Pour chaque case (x, y) de la zone jouable, de numéro `case` dans kTileHidden et `t` dans les
+// autres grilles (228 y + x + [kMapOffset]), dans l'ordre de l'original :
+//   A. t est classée (HiddenScan::classify) : « passée » (t >= 0xCB10, ou 0x10000000 sans
+//      bâtiment) mène à B ; « fermée » (0x4000, 0x4000040, ou un bâtiment d'un autre type que
+//      0x7B, 0x86, 0xC7) laisse la marque à 0 ; « ouverte » mène à la marche
+//      (HiddenScan::rises), qui laisse aussi 0 quand elle monte, et sinon mène à B ;
+//   B. type du bâtiment de `case` : 0x86, marque 1 si la case suivante dans la direction (sx, sy)
+//      est du même bâtiment, sinon 0, puis C ; 0xC7, marque 2 si kRouteMask porte 0x200, sinon 0,
+//      et case suivante ; autre type, C (les deux tests rendent faux : ni sanctuaire ni monument) ;
+//   C. les trois voisines proches de la table de l'orientation : une « fermée » laisse la marque ;
+//      puis les trois éloignées : une « fermée », ou « ouverte » dont la marche monte, met 1 ;
+//      sinon la marque vaut 2.
+// Puis, le long d'un bord du losange (quatre parcours selon l'orientation), quatre cases par
+// pas : deux mises à 0, deux plafonnées à 1. EAX : la dernière borne lue.
+
+// Voisines (dx, dy) de chaque orientation, que l'original range sur sa pile.
+constexpr int32_t kHiddenNear[4][6] = {
+    {0, 1, 1, 0, 1, 1}, {-1, 0, -1, 1, 0, 1}, {-1, 0, -1, -1, 0, -1}, {0, -1, 1, -1, 1, 0}};
+constexpr int32_t kHiddenFar[4][6] = {
+    {1, 2, 2, 2, 2, 1}, {-2, 1, -2, 2, -1, 2}, {-2, -1, -2, -2, -1, -2}, {1, -2, 2, -2, 2, -1}};
+
+enum class HiddenClass { Passed, Closed, Open };
+
+struct HiddenScan {
+    Cpu& cpu;
+    int32_t sx, sy;
+
+    uint32_t flags(int32_t t) const { return u32(cpu, kTileFlags + 4 * static_cast<uint32_t>(t)); }
+    int32_t building(int32_t t) const { return s16(cpu, kTileBuilding + 2 * static_cast<uint32_t>(t)); }
+    int32_t height(int32_t t) const { return static_cast<int8_t>(*cpu.host(kTileHeight + static_cast<uint32_t>(t))); }
+    int32_t type(int32_t building) const { return s16(cpu, kBuildings + 0x118 * static_cast<uint32_t>(building)); }
+    int32_t tile(int32_t x, int32_t y) const { return x + 228 * y + i32(cpu, kMapOffset); }
+
+    HiddenClass classify(int32_t t) const {
+        if (t >= 0xCB10) return HiddenClass::Passed;
+        const uint32_t f = flags(t);
+        if ((f & 0x10000000) && building(t) == 0) return HiddenClass::Passed;
+        if ((f & 0x4000) || (f & 0x4000040) == 0x4000040) return HiddenClass::Closed;
+        const int32_t b = building(t);
+        if (b != 0) {
+            const int32_t ty = type(b);
+            if (ty != 0x7B && ty != 0x86 && ty != 0xC7) return HiddenClass::Closed;
+        }
+        return HiddenClass::Open;
+    }
+
+    // Marche de 16 pas depuis (x, y) dans la direction (sx, sy) : vrai quand une case est plus
+    // haute que la hauteur de t plus le nombre de pas, ou, au premier pas, porte 0x200 sans être
+    // plus basse alors que t ne le porte pas. Faux à la sortie du losange (décalé de
+    // kDiamondLeft, kDiamondLeftY), quand la ligne dépasse 16, ou après 16 pas.
+    bool rises(int32_t x, int32_t y, int32_t t) const {
+        const int32_t start = height(t);
+        const int32_t dx = i32(cpu, kDiamondLeft), dy = i32(cpu, kDiamondLeftY);
+        int32_t xx = x + sx, yy = y + sy;
+        for (int32_t step = 0; step < 16; ++step, xx += sx, yy += sy) {
+            if ((in_play_area(cpu, xx + dx, yy + dy) & 0xFF) == 0) return false;
+            const int32_t t2 = tile(xx, yy), h = height(t2), line = start + step;
+            if (h > line) return true;
+            if (line > 16) return false;
+            if (step == 0 && !(flags(t) & 0x200) && (flags(t2) & 0x200) && h >= start) return true;
+        }
+        return false;
+    }
+};
+
+std::optional<uint32_t> mark_hidden(Cpu& cpu) {
+    const int32_t orientation = i32(cpu, kViewOrientation);
+    if (orientation < 0 || orientation > 6 || (orientation & 1)) return std::nullopt;
+    // Bornage des arguments comme l'original, qui réécrit x1, x2 et y2 à leur place.
+    const int32_t width = i32(cpu, kMapWidth), height = i32(cpu, kMapHeight);
+    const auto bound = [](int32_t v, int32_t last) {
+        v = v < 0 ? 0 : v;
+        return last < v ? last : v;
+    };
+    const int32_t x1 = bound(arg(cpu, 0), width - 1), y1 = bound(arg(cpu, 1), height - 1);
+    const int32_t x2 = bound(arg(cpu, 2), width - 1), y2 = bound(arg(cpu, 3), height - 1);
+    if (x1 != 0 || x2 != width - 1 || y1 != 0 || y2 != height - 1) return std::nullopt;
+    const uint32_t args = cpu.reg(Cpu::Reg::ESP) + 4;
+    put32(cpu, args, static_cast<uint32_t>(x1));
+    put32(cpu, args + 8, static_cast<uint32_t>(x2));
+    put32(cpu, args + 12, static_cast<uint32_t>(y2));
+
+    // Si une case demande les tests des bâtiments composés, on rend la main à l'original : il
+    // refait tout ce qui suit (table, effacement, marques) avec les mêmes valeurs.
+    const uint32_t table = kHiddenDirectionTables + 0x40 * static_cast<uint32_t>(orientation / 2);
+    put32(cpu, kHiddenDirections, table);
+    std::memset(cpu.host(kTileHidden), 0, 0x32C4 * 4);
+    const HiddenScan s{cpu, i32(cpu, table + 0x20), i32(cpu, table + 0x24)};
+    const int32_t* near = kHiddenNear[orientation / 2];
+    const int32_t* far = kHiddenFar[orientation / 2];
+    for (int32_t y = 0; y < i32(cpu, kMapHeight); ++y) {
+        const int32_t end = i32(cpu, kRowEndColumn + 4 * static_cast<uint32_t>(y));
+        int32_t index = i32(cpu, kRowFirstTile + 4 * static_cast<uint32_t>(y));
+        for (int32_t x = i32(cpu, kRowFirstColumn + 4 * static_cast<uint32_t>(y)); x < end; ++x, ++index) {
+            uint8_t* mark = cpu.host(kTileHidden + static_cast<uint32_t>(index));
+            const int32_t t = s.tile(x, y);
+            const HiddenClass here = s.classify(t);
+            if (here == HiddenClass::Closed || (here == HiddenClass::Open && s.rises(x, y, t))) continue;
+            const int32_t b = s.building(index);
+            const int32_t type = s.type(b);
+            if ((type & 0xFFFF) == 0x86) {
+                *mark = s.building(s.tile(x + s.sx, y + s.sy)) == b ? 1 : 0;
+            } else if ((type & 0xFFFF) == 0xC7) {
+                *mark = (*cpu.host(kRouteMask + 1 + 2 * static_cast<uint32_t>(index)) & 2) ? 2 : 0;
+                continue;
+            } else if ((type >= 0x54 && type <= 0x62) || type == 0x75 || (type >= 0x64 && type <= 0x72)) {
+                return std::nullopt;  // FUN_0053c2c0 trouverait des parties : FUN_005349d0 et FUN_00534a00
+            }
+            bool closed = false;
+            for (int j = 0; j < 3 && !closed; ++j)
+                closed = s.classify(s.tile(x + near[2 * j], y + near[2 * j + 1])) == HiddenClass::Closed;
+            if (closed) continue;
+            uint8_t value = 2;
+            for (int j = 0; j < 3; ++j) {
+                const int32_t nx = x + far[2 * j], ny = y + far[2 * j + 1], n = s.tile(nx, ny);
+                const HiddenClass c = s.classify(n);
+                if (c == HiddenClass::Closed || (c == HiddenClass::Open && s.rises(nx, ny, n))) {
+                    value = 1;
+                    break;
+                }
+            }
+            *mark = value;
+        }
+    }
+
+    // Bord du losange : la case, sa voisine (proche) à 0 ; ses deux voisines (éloignées) plafonnées à 1.
+    const int32_t near_step = i32(cpu, table + 8) + 228 * i32(cpu, table + 12);
+    const int32_t far_step = i32(cpu, table) + 228 * i32(cpu, table + 4);
+    const auto edge = [&](int32_t e) {
+        const auto at = [&](int32_t k) { return cpu.host(kTileHidden + static_cast<uint32_t>(k)); };
+        *at(e) = 0;
+        *at(e + near_step) = 0;
+        if (uint8_t* p = at(e + far_step); *p > 1) *p = 1;
+        if (uint8_t* p = at(e + far_step + near_step); *p > 1) *p = 1;
+    };
+    const auto read = [&](uint32_t address) { return i32(cpu, address); };
+    switch (orientation) {
+        case 0: {
+            if (read(kDiamondX) > read(kDiamondRight)) return static_cast<uint32_t>(read(kDiamondTop));
+            int32_t row = 228 * read(kDiamondTop);
+            for (int32_t col = read(kDiamondX); col <= read(kDiamondRight); ++col, row -= 228) edge(row + col);
+            return static_cast<uint32_t>(read(kDiamondRight));
+        }
+        case 2: {
+            if (read(kDiamondLeft) > read(kDiamondX)) return static_cast<uint32_t>(read(kDiamondX));
+            int32_t row = 228 * read(kDiamondY);
+            for (int32_t col = read(kDiamondLeft); col <= read(kDiamondX); ++col, row += 228) edge(row + col);
+            return static_cast<uint32_t>(read(kDiamondX));
+        }
+        case 4: {
+            if (read(kDiamondLeft) > read(kDiamondX)) return static_cast<uint32_t>(read(kDiamondY));
+            int32_t row = 228 * read(kDiamondY);
+            for (int32_t col = read(kDiamondLeft); col <= read(kDiamondX); ++col, row -= 228) edge(row + col);
+            return static_cast<uint32_t>(read(kDiamondX));
+        }
+        default: {
+            if (read(kDiamondX) > read(kDiamondRight)) return static_cast<uint32_t>(read(kDiamondRight));
+            int32_t row = 228 * read(kDiamondLeftY);
+            for (int32_t col = read(kDiamondX); col <= read(kDiamondRight); ++col, row += 228) edge(row + col);
+            return static_cast<uint32_t>(read(kDiamondRight));
+        }
+    }
+}
+
+// Code dont dépend mark_hidden : FUN_00448990 et ses tables de sauts ; le début de FUN_005349d0,
+// FUN_00534a00 et FUN_0053c200 jusqu'à leur retour quand le type n'a pas de parties. FUN_005344a0
+// et FUN_0053c2c0 sont soit d'origine (même empreinte), soit déjà remplacées par
+// install_native_buildings, qui les a vérifiées (composites_known).
+constexpr uint32_t kMarkHiddenRanges[][2] = {{kMarkHidden, kMarkHiddenEnd},
+                                             {0x005349D0, 0x005349E3},
+                                             {0x00534A00, 0x00534A17},
+                                             {0x0053C200, 0x0053C22E},
+                                             {0x0053C26D, 0x0053C276}};
+constexpr uint32_t kCompositeTestRanges[][2] = {{0x0053C2C0, 0x0053C2E3}, {0x005344A0, 0x005344BD}};
+constexpr uint64_t kMarkHiddenHash = 0x8A78591C36A9B584ull, kCompositeTestHash = 0xAE029C10145B2FF6ull;
+
+template <size_t N>
+uint64_t fingerprint(Cpu& cpu, const uint32_t (&ranges)[N][2]) {
+    uint64_t hash = 0xCBF29CE484222325ull;
+    for (const auto& r : ranges)
+        for (uint32_t a = r[0]; a < r[1]; ++a) hash = (hash ^ *cpu.host(a)) * 0x100000001B3ull;
+    return hash;
+}
+
+bool mark_hidden_known(Cpu& cpu) {
+    return fingerprint(cpu, kMarkHiddenRanges) == kMarkHiddenHash &&
+           (composites_known() || fingerprint(cpu, kCompositeTestRanges) == kCompositeTestHash);
+}
+
 struct Replacement {
     uint32_t address, end;
     uint64_t hash;
@@ -237,6 +436,10 @@ int install_native_terrain(Process& p) {
             cpu.replace_function(r.address, 0, r.fn);
             ++installed;
         }
+    if (mark_hidden_known(cpu)) {  // utilise FUN_00496010 native, vérifiée ci-dessus
+        cpu.add_fast_path(kMarkHidden, 0, 6, mark_hidden);  // « SUB ESP,0xF8 » déplacé
+        ++installed;
+    }
     return installed;
 }
 

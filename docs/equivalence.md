@@ -254,3 +254,18 @@ so the hoplite is installed only when those are.
 `working-city`, one call in 4 checked. Horsemen: 6,544 passes, 1,635 compared, one left to the
 original (its first call loads the images through the host), all identical. Standard bearers:
 9,816 passes, 2,454 compared, none left to the original, all identical.
+
+**Hidden-walker marks of the whole map** (`0x00448990`, `src/win32/native_terrain.cpp`, 2026-11-30,
+every call checked). The ten scenarios: 30 passes (`poseidon` 10, `rare` 5, `adventure` and
+`editor` 3, `tall`, `tutorial` and `wide` 2, `options`, `window` and `working-city` 1), all
+identical. A large city of ours: loading, a clear, and one rotation of the view to each of the
+other three orientations (PageUp twice, PageDown once): every pass identical, all four
+orientations taken by the native path. Only the full map is rewritten; a smaller rectangle, or a
+tile that needs the tests of the composite buildings (`0x005349D0`, `0x00534A00`), goes to the
+original, which redoes everything from the start.
+
+**Marked parts of a composite building** (`0x00535070`, `src/win32/native_buildings.cpp`,
+2026-11-30). No scenario calls it (none has a monument with parts). A large city of ours with four
+monuments: loading, 111,200 passes, 15,886 compared (one in 7); loading and a clear, 139,676
+passes, 466 compared (one in 300); all identical.
+

@@ -609,6 +609,56 @@ std::optional<uint32_t> site_search(Cpu& cpu) {
     return 0u;
 }
 
+// FUN_0055bf30 et FUN_0053a3d0, méthode +0xE8 de quelques classes de parties : le bit
+// (hauteur de la pièce / 2) de l'octet +0xA5 de la fiche. FUN_0055bf30 rend faux pour le type
+// 0x62. Rien si la méthode est une autre, ou si le type n'a pas de liste de pièces.
+std::optional<bool> part_marked(Cpu& cpu, uint32_t object, int32_t building) {
+    const uint32_t m = method(cpu, object, 0xE8);
+    if (m == kReturnFalse) return false;
+    if (m != kPartMarked && m != kPartMarkedAny) return std::nullopt;
+    const uint32_t r = at(kBuildings, building, 0x118);
+    const int32_t type = s16(cpu, r);
+    if (m == kPartMarked && (type & 0xFFFF) == 0x62) return false;
+    const uint32_t parts = parts_of(cpu, kCompositeTables, type);
+    if (parts == 0) return std::nullopt;
+    const int32_t height = i32(cpu, at(parts, s16(cpu, r + 2), kPartSize) + 0x10);
+    const uint32_t bit = 1u << (static_cast<uint32_t>(height / 2) & 31);
+    return (u8(cpu, r + 0xA5) & bit & 0xFF) != 0;
+}
+
+// FUN_00535070(this ; bâtiment, hauteur) : parmi les parties du bâtiment composé dont la pièce
+// est à cette hauteur (+0x10) et dont la classe répond vrai à +0xBC, plus de parties marquées
+// (+0xE8) que de parties non marquées ? Faux d'emblée pour le type 0x62. L'original cherche
+// l'objet de chaque partie (FUN_0053c200, qui y écrit la partie en +4) : une quarantaine
+// d'appels à chacun des siens, des centaines de milliers quand le jeu refait ses menus de
+// construction avec des monuments en chantier (FUN_00402b80, par FUN_0053eca0).
+std::optional<uint32_t> parts_marked(Cpu& cpu) {
+    const uint32_t self = cpu.reg(Cpu::Reg::ECX);
+    const int32_t building = static_cast<int32_t>(cpu.arg(0)), height = static_cast<int32_t>(cpu.arg(1));
+    const uint32_t r = at(kBuildings, building, 0x118);
+    if ((s16(cpu, r) & 0xFFFF) == 0x62) return with_al(cpu.reg(Cpu::Reg::EAX), false);
+    const int32_t first = building - s16(cpu, r + 2);
+    const int32_t end = first + parts_count(cpu, self, s16(cpu, at(kBuildings, first, 0x118)));
+    const uint32_t parts = parts_of(cpu, self, s16(cpu, r));
+    if (first >= end) return with_al(parts, false);
+    int32_t marked = 0, unmarked = 0;
+    for (const bool write : {false, true}) {
+        marked = unmarked = 0;
+        for (int32_t i = first; i < end; ++i) {
+            const uint32_t object = part_object(cpu, self, i, write);
+            if (object == 0) continue;
+            const uint32_t counted = method(cpu, object, 0xBC);
+            if (counted == kReturnFalse) continue;
+            if (counted != kReturnTrue) return std::nullopt;
+            if (i32(cpu, at(parts, s16(cpu, at(kBuildings, i, 0x118) + 2), kPartSize) + 0x10) != height) continue;
+            const std::optional<bool> m = part_marked(cpu, object, i);
+            if (!m) return std::nullopt;
+            ++(*m ? marked : unmarked);
+        }
+    }
+    return with_al(static_cast<uint32_t>(marked), marked > unmarked);
+}
+
 constexpr uint32_t kSites[][2] = {
     {kSiteProgress, kSiteProgressEnd}, {kSiteNeed, kSiteNeedEnd},   {kSiteSearch, kSiteSearchEnd},
     {kPartObject, kPartObjectEnd},     {0x005358E0, 0x0053598E},   {0x0053E210, 0x0053E22E},
@@ -617,6 +667,11 @@ constexpr uint32_t kSites[][2] = {
     {0x00565930, 0x00565933},          {0x00565940, 0x00565943},
 };
 constexpr uint64_t kSitesHash = 0xA00965C6181D064Dull;
+// FUN_00535070 et les deux méthodes +0xE8 qu'elle sait faire (avec kSites : FUN_0053c200 et les
+// méthodes « vrai » et « faux »).
+constexpr uint32_t kMarkedParts[][2] = {
+    {kPartsMarked, kPartsMarkedEnd}, {kPartMarked, kPartMarkedEnd}, {kPartMarkedAny, kPartMarkedAnyEnd}};
+constexpr uint64_t kMarkedPartsHash = 0xF6CE88269ED15BEAull;
 
 // Code lu par ces deux-là (FUN_005344a0 et FUN_00540020 sont dans kRewritten).
 constexpr uint32_t kScanned[][2] = {{kMultiTileUpdate, kMultiTileUpdateEnd}, {kSpawnClear, kSpawnClearEnd}};
@@ -672,7 +727,9 @@ int install_native_buildings(Process& p) {
     cpu.add_fast_path(kSiteProgress, 8, 6, site_progress);
     cpu.add_fast_path(kSiteNeed, 8, 5, site_need);
     cpu.add_fast_path(kSiteSearch, 0x0C, 6, site_search);
-    return 16;
+    if (fingerprint(cpu, kMarkedParts) != kMarkedPartsHash) return 16;
+    cpu.add_fast_path(kPartsMarked, 8, 6, parts_marked);  // « SUB ESP,0xC ; PUSH EBX ; PUSH EBP ; PUSH ESI »
+    return 17;
 }
 
 }  // namespace zeus::win32
