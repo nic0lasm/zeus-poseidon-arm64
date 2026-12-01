@@ -183,6 +183,8 @@ constexpr uint32_t kInPlayArea = 0x00496010, kInPlayAreaEnd = 0x0049607B;      /
 constexpr uint32_t kNearPlayEdge = 0x00496080, kNearPlayEdgeEnd = 0x00496118;  // FUN_00496080 : près du bord
 constexpr uint32_t kAreaHasMarker = 0x00496B50, kAreaHasMarkerEnd = 0x00496BFF;  // FUN_00496b50 : point réservé
 constexpr uint32_t kCountNeighbours = 0x0049CAE0, kCountNeighboursEnd = 0x0049CB3F;  // FUN_0049cae0 : voisines
+// FUN_00448990 : marques de kTileHidden dans un rectangle, avec ses deux tables de sauts.
+constexpr uint32_t kMarkHidden = 0x00448990, kMarkHiddenEnd = 0x00449B10;
 constexpr uint32_t kAreaBuildable = 0x004A0DC0, kAreaBuildableEnd = 0x004A0FCE;  // FUN_004a0dc0 : libre pour bâtir
 
 // --- Code : animations et compléments des bâtiments (native_animations.cpp) ------------------
@@ -255,6 +257,10 @@ constexpr uint32_t kBuildingsLast = 0x0091EBF8;  // plus grand numéro de bâtim
 constexpr uint32_t kSiteProgress = 0x0053ECA0, kSiteProgressEnd = 0x0053F633;  // FUN_0053eca0
 constexpr uint32_t kSiteNeed = 0x0053E740, kSiteNeedEnd = 0x0053EC0B;          // FUN_0053e740
 constexpr uint32_t kSiteSearch = 0x0053EC10, kSiteSearchEnd = 0x0053EC94;      // FUN_0053ec10
+constexpr uint32_t kPartsMarked = 0x00535070, kPartsMarkedEnd = 0x00535167;    // FUN_00535070
+// Méthodes +0xE8 des classes de parties 117 à 121 (FUN_0055bf30) et 124 (FUN_0053a3d0).
+constexpr uint32_t kPartMarked = 0x0055BF30, kPartMarkedEnd = 0x0055BF9D;
+constexpr uint32_t kPartMarkedAny = 0x0053A3D0, kPartMarkedAnyEnd = 0x0053A430;
 constexpr uint32_t kPartObject = 0x0053C200, kPartObjectEnd = 0x0053C276;      // FUN_0053c200
 // Méthodes des classes de parties lues par ces trois fonctions (les autres sont plus haut).
 constexpr uint32_t kPartWeightOne = 0x0053E520, kPartWeightTwo = 0x0055DB60,
@@ -546,6 +552,13 @@ constexpr uint32_t kMapOffset = 0x00DA2F80;  // case (x, y) : [kMapOffset] + 228
 // côtés, et trois constantes de ses demi-plans (noms d'après leur place dans les tests).
 constexpr uint32_t kDiamondX = 0x00DA2FA0, kDiamondY = 0x00DA2FA4;
 constexpr uint32_t kDiamondLeft = 0x00DA2F90, kDiamondRight = 0x00DA2F98, kDiamondTop = 0x00DA2F9C;
+constexpr uint32_t kDiamondLeftY = 0x00DA2F94;  // mot suivant kDiamondLeft, que FUN_00448990 ajoute aux y
+// Rangées de la zone jouable : pour r < [kMapHeight], première case kRowFirstTile[r], colonnes
+// kRowFirstColumn[r] <= c < kRowEndColumn[r] (32 bits).
+constexpr uint32_t kRowFirstTile = 0x00DA24B0, kRowFirstColumn = 0x00DA2BD0, kRowEndColumn = 0x00DA2840;
+// FUN_00448990 : table de directions de l'orientation (16 entiers à 0x005F84E0 + 0x40 × o / 2).
+constexpr uint32_t kHiddenDirections = 0x00847D00;
+constexpr uint32_t kHiddenDirectionTables = 0x005F84E0;
 constexpr uint32_t kTileObject = 0x00666930;  // par case : objet (adresse, 0 aucun) ; +0x18 nul, on ne bâtit pas
 constexpr uint32_t kBuildOrigin = 0x00DA2418;   // FUN_004a0dc0 : case de départ du rectangle
 constexpr uint32_t kBuildOffsets = 0x005F1560;  // FUN_004a0dc0 : décalage de chaque case, 6 par rangée de 0x30 octets
