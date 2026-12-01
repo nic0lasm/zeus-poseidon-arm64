@@ -66,6 +66,11 @@
     <content_attribute id="violence-fantasy">mild</content_attribute>
   </content_rating>
   <releases>
+    <release version="1.7.4" date="2026-12-01">
+      <description>
+        <p>No more freeze of a second after clearing land in a city with monuments; such cities load faster.</p>
+      </description>
+    </release>
     <release version="1.7.3" date="2026-11-21">
       <description>
         <p>R rotates a building's footprint again, with any keyboard layout; steadier speed on Mac.</p>

@@ -5,6 +5,8 @@ pull request.
 
 ## Unreleased
 
+## 1.7.4 — 2026-12-01
+
 - **No freeze of a second after clearing land in a city with monuments.** When the mouse button is released after a clear (`0x00405700` → `0x00498910`), the game rebuilds the build menus of every category, twice each (`0x00403DF0` → `0x00516D50` → `0x00402B80`; about twenty call sites of `0x00403DF0`, loading a city and Ctrl+A among them). Each rebuild lists the city's monuments with a progress report (`0x0051BE40` → `0x0053ECA0` with a report, which the native `0x0053ECA0` leaves to the original), and the report asks `0x00535070` a few hundred times per monument whether most parts at a given height are marked; each of those calls looks up the class object of every part of the monument (`0x0053C200`, about forty times). In a city of ours with four monuments, one rebuild took 45–50 ms and the 22 of them about a second, during which the game was frozen. `0x00535070` is now native (`parts_marked` in `native_buildings.cpp`, with the two `+0xE8` methods it meets, `0x0055BF30` and `0x0053A3D0`; any other method leaves the call to the original): 5 ms per rebuild. The full-map case of `0x00448990`, which recomputes the hidden-walkers grid (`0x0083AD6C`) after a clear and on each rotation of the view, is native too (`mark_hidden` in `native_terrain.cpp`): 150 ms → 1.5 ms. Freeze after releasing the button: 1.34 s → 0.13 s (85 tiles cleared), 1.18 s → 0.14 s (284 tiles); loading that city takes about 3 s less (four calls of `0x00403DF0`).
 
 ## 1.7.3 — 2026-11-21
